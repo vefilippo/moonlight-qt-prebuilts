@@ -1,0 +1,60 @@
+name: Build SDL2 (Windows)
+
+# Builds a released SDL2 for the Windows prebuilts, with the same flags as
+# cgutman/moonlight-deps build-sdl.bat (Release + PDB, CFG/EHCONT, CET on x64).
+# Run it by hand, then copy the artifacts into windows/lib/<arch> and
+# windows/include/<arch> and commit them.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sdl_tag:
+        description: SDL git tag to build
+        default: release-2.32.10
+        required: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            cmake_arch: x64
+          - arch: arm64
+            cmake_arch: ARM64
+    steps:
+      - name: Check out SDL
+        uses: actions/checkout@v4
+        with:
+          repository: libsdl-org/SDL
+          ref: ${{ inputs.sdl_tag }}
+          path: SDL
+
+      - name: Build
+        shell: cmd
+        run: |
+          set CFLAGS=/O2 /DNDEBUG /Zi /Gy /guard:cf /guard:ehcont
+          set CXXFLAGS=/guard:cf /guard:ehcont
+          set LDFLAGS=/DEBUG:FULL /OPT:REF /OPT:ICF /guard:cf /guard:ehcont
+          if /I "${{ matrix.cmake_arch }}" NEQ "ARM64" set LDFLAGS=%LDFLAGS% /CETCOMPAT
+          cmake -S SDL -B build -A ${{ matrix.cmake_arch }} -DBUILD_SHARED_LIBS=ON -DSDL_LIBC=ON -DSDL_TEST=OFF || exit /b 1
+          cmake --build build --config Release -v || exit /b 1
+          cmake --install build --prefix install --config Release -v || exit /b 1
+
+      - name: Collect
+        shell: pwsh
+        run: |
+          $out = "out/${{ matrix.arch }}"
+          New-Item -ItemType Directory -Force "$out/lib", "$out/include" | Out-Null
+          Copy-Item install/bin/SDL2.dll, install/lib/SDL2.lib, install/lib/SDL2main.lib "$out/lib"
+          Get-ChildItem build -Recurse -Include SDL2.pdb, SDL2.exp, SDL2main.pdb |
+              Where-Object { $_.FullName -notmatch '\\CMakeFiles\\' } |
+              ForEach-Object { Copy-Item $_.FullName "$out/lib" -Force }
+          Copy-Item install/include/SDL2/*.h "$out/include"
+          Get-ChildItem -Recurse $out | Select-Object FullName, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SDL2-${{ inputs.sdl_tag }}-${{ matrix.arch }}
+          path: out/${{ matrix.arch }}
